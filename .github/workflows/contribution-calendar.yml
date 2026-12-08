@@ -1,0 +1,204 @@
+
+name: Update Contribution Calendar
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate yearly calendars
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+
+            const username = "saumyashah07";
+            const currentYear = new Date().getUTCFullYear();
+            const firstYear = currentYear - 4;
+
+            const colors = [
+              "#161b22",
+              "#0e4429",
+              "#006d32",
+              "#26a641",
+              "#39d353"
+            ];
+
+            function colorFor(count) {
+              if (count === 0) return colors[0];
+              if (count <= 2) return colors[1];
+              if (count <= 5) return colors[2];
+              if (count <= 8) return colors[3];
+              return colors[4];
+            }
+
+            function escapeXml(value) {
+              return String(value).replace(/[&<>"']/g, char => ({
+                "&": "&amp;",
+                "<": "&lt;",
+                ">": "&gt;",
+                '"': "&quot;",
+                "'": "&apos;"
+              })[char]);
+            }
+
+            fs.mkdirSync("assets", { recursive: true });
+
+            for (let year = firstYear; year <= currentYear; year++) {
+              const from = `${year}-01-01T00:00:00Z`;
+              const to = `${year + 1}-01-01T00:00:00Z`;
+
+              const result = await github.graphql(`
+                query($login: String!, $from: DateTime!, $to: DateTime!) {
+                  user(login: $login) {
+                    contributionsCollection(from: $from, to: $to) {
+                      contributionCalendar {
+                        totalContributions
+                        weeks {
+                          contributionDays {
+                            date
+                            contributionCount
+                            weekday
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              `, { login: username, from, to });
+
+              const calendar =
+                result.user.contributionsCollection.contributionCalendar;
+
+              const weeks = calendar.weeks;
+              const total = calendar.totalContributions;
+
+              const cell = 12;
+              const gap = 4;
+              const step = cell + gap;
+              const left = 55;
+              const top = 75;
+              const width = 1040;
+              const height = 190;
+
+              let svg = `
+              <svg xmlns="http://www.w3.org/2000/svg"
+                   width="${width}" height="${height}"
+                   viewBox="0 0 ${width} ${height}">
+                <rect width="100%" height="100%" rx="14" fill="#0d1117"/>
+                <rect x="1" y="1" width="${width-2}" height="${height-2}"
+                      rx="13" fill="none" stroke="#30363d"/>
+
+                <text x="22" y="35" fill="#f0f6fc"
+                      font-family="Arial, sans-serif"
+                      font-size="21" font-weight="600">
+                  ${total.toLocaleString()} contributions in ${year}
+                </text>
+
+                <text x="22" y="55" fill="#8b949e"
+                      font-family="Arial, sans-serif" font-size="11">
+                  Daily contribution activity
+                </text>
+              `;
+
+              // Month labels
+              let lastMonth = "";
+
+              weeks.forEach((week, index) => {
+                const firstOfMonth = week.contributionDays.find(day =>
+                  day.date.endsWith("-01")
+                );
+
+                if (firstOfMonth) {
+                  const month = new Date(firstOfMonth.date + "T00:00:00Z")
+                    .toLocaleString("en-US", {
+                      month: "short",
+                      timeZone: "UTC"
+                    });
+
+                  if (month !== lastMonth) {
+                    svg += `
+                      <text x="${left + index * step}" y="68"
+                            fill="#8b949e" font-size="11"
+                            font-family="Arial, sans-serif">
+                        ${month}
+                      </text>`;
+                    lastMonth = month;
+                  }
+                }
+              });
+
+              // Weekday labels
+              [
+                ["Mon", 1],
+                ["Wed", 3],
+                ["Fri", 5]
+              ].forEach(([label, day]) => {
+                svg += `
+                  <text x="42" y="${top + day * step + 10}"
+                        text-anchor="end" fill="#8b949e"
+                        font-size="10" font-family="Arial, sans-serif">
+                    ${label}
+                  </text>`;
+              });
+
+              // Contribution squares with hover details
+              weeks.forEach((week, weekIndex) => {
+                week.contributionDays.forEach(day => {
+                  const x = left + weekIndex * step;
+                  const y = top + day.weekday * step;
+
+                  svg += `
+                    <rect x="${x}" y="${y}"
+                          width="${cell}" height="${cell}"
+                          rx="3" ry="3"
+                          fill="${colorFor(day.contributionCount)}"
+                          stroke="#30363d" stroke-opacity="0.25">
+                      <title>${escapeXml(day.date)}: ${day.contributionCount} contributions</title>
+                    </rect>`;
+                });
+              });
+
+              // Legend
+              svg += `
+                <text x="790" y="174" fill="#8b949e"
+                      font-size="11" font-family="Arial, sans-serif">
+                  Less
+                </text>`;
+
+              colors.forEach((color, index) => {
+                svg += `
+                  <rect x="${825 + index * 19}" y="163"
+                        width="12" height="12" rx="3"
+                        fill="${color}"/>`;
+              });
+
+              svg += `
+                <text x="930" y="174" fill="#8b949e"
+                      font-size="11" font-family="Arial, sans-serif">
+                  More
+                </text>
+              </svg>`;
+
+              fs.writeFileSync(
+                `assets/contributions-${year}.svg`,
+                svg
+              );
+            }
+
+      - name: Commit generated calendars
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Update yearly contribution calendars"
+          file_pattern: assets/*.svg
